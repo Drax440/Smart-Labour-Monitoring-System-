@@ -93,14 +93,19 @@ Smart-Labour-Monitoring-System/
 
 ### Prerequisites
 
-- Python 3.10+
-- Arduino with MPU6050 sensor (for live monitoring)
+- Python 3.12 (versions in `requirements.txt` are pinned and tested with it)
+- Arduino Uno with MPU6050 sensor (for live monitoring)
+
+> **Windows:** TensorFlow has very long file paths. If `pip install` fails with
+> `No such file or directory ... .upb.h`, either enable
+> [long path support](https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation)
+> or create the virtual environment in a short folder, e.g. `python -m venv C:\venvs\slm`.
 
 ### Steps
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/Divyansh7700/Smart-Labour-Monitoring-System-.git
+   git clone https://github.com/Drax440/Smart-Labour-Monitoring-System-.git
    cd Smart-Labour-Monitoring-System-
    ```
 
@@ -132,11 +137,15 @@ Smart-Labour-Monitoring-System/
 
 ### Live Monitoring (with Arduino + MPU6050)
 
-1. Connect the Arduino with the MPU6050 sensor to your computer via USB
-2. Start the application: `python app.py`
-3. Open `http://localhost:5000` in your browser
-4. Click **"Start Live"** to begin real-time monitoring
-5. The system will auto-calibrate, then start predicting activity
+1. Wire the MPU6050 to the Arduino Uno (VCC→5V, GND→GND, SDA→A4, SCL→A5) and upload
+   `arduino/mpu6050_stream/mpu6050_stream.ino` with the Arduino IDE.
+   If the Serial Monitor reports the sensor is not found, upload `arduino/i2c_scanner/i2c_scanner.ino`
+   to check the wiring. **Close the Serial Monitor afterwards**: only one program can use the COM port.
+2. Connect the Arduino to your computer via USB
+3. Start the application: `python app.py`
+4. Open `http://localhost:5000` in your browser
+5. Click **"Start Live"** to begin real-time monitoring
+6. Keep the sensor still while it auto-calibrates (~2 s), then it starts predicting activity
 
 ### Manual Prediction (without hardware)
 
@@ -172,11 +181,16 @@ Smart-Labour-Monitoring-System/
 
 ### Retraining the Model
 
+Put the 8 `*_fixed_augmented.csv` files in a `data/` folder next to `train.py` (or pass a folder), then:
+
 ```bash
-python train.py
+python train.py                 # uses ./data
+python train.py C:\path\to\csvs
 ```
 
-This will load CSV datasets, create sliding windows, train the CNN, and save `model.keras` + `scaler.pkl`.
+This windows each file separately, splits each file chronologically (first 80% train, last 20% test, with no
+overlapping samples), trains the CNN, and saves `model.keras` + `scaler.pkl`. Test accuracy from this split is
+lower than with a random split of overlapping windows, but it is an honest estimate.
 
 ---
 
@@ -188,7 +202,7 @@ This will load CSV datasets, create sliding windows, train the CNN, and save `mo
 | `POST` | `/predict` | Manual prediction (form data: xacc, yacc, zacc) |
 | `GET` | `/live-data` | JSON: live sensor values + model prediction |
 | `GET` | `/sensor-status` | JSON: sensor connection status |
-| `POST` | `/recalibrate` | Trigger sensor re-calibration |
+| `POST` | `/recalibrate` | Trigger sensor re-calibration (requires header `X-Requested-With: fetch`) |
 | `GET` | `/debug` | JSON: full debug information |
 
 ---
@@ -205,6 +219,7 @@ Environment variables for customization:
 | `APP_HOST` | `127.0.0.1` | Address the server binds to. Set `0.0.0.0` to allow access from other devices on the network |
 | `SENSOR_DEBUG` | `0` | Print sensor pipeline values (`1` to enable) |
 | `MODEL_DEBUG` | `0` | Print model prediction internals (`1` to enable) |
+| `MODEL_UNIT_SCALE` | `9.80665` | Training-data units per 1 g. Live readings are converted to these units before the model (`9.80665` = m/s²; use `1` if the training CSVs are in g) |
 | `MOTION_THRESHOLD` | `0.05` | Motion level in g below which activity is "Not Working". Live: std-dev of \|A\| over the window. Manual: \|A\| of the entered values |
 
 ---
