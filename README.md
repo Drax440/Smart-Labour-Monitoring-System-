@@ -200,7 +200,8 @@ Environment variables for customization:
 |----------|---------|-------------|
 | `SENSOR_PORT` | `COM7` | Arduino serial port |
 | `SENSOR_BAUD` | `9600` | Serial baud rate |
-| `APP_DEBUG` | `0` | Enable verbose Flask logging (`1` to enable) |
+| `APP_DEBUG` | `0` | Enable Flask debug mode with the interactive debugger (`1` to enable). Local use only: never combine with a non-local `APP_HOST` |
+| `APP_HOST` | `127.0.0.1` | Address the server binds to. Set `0.0.0.0` to allow access from other devices on the network |
 | `SENSOR_DEBUG` | `0` | Print sensor pipeline values (`1` to enable) |
 | `MODEL_DEBUG` | `0` | Print model prediction internals (`1` to enable) |
 

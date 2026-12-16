@@ -12,7 +12,8 @@ Routes:
 Configuration (environment variables):
     SENSOR_PORT   — Arduino serial port (default: COM7)
     SENSOR_BAUD   — Serial baud rate (default: 9600)
-    APP_DEBUG     — "1" to enable Flask debug mode with verbose logging
+    APP_DEBUG     — "1" to enable Flask debug mode (interactive debugger; local use only)
+    APP_HOST      — Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN access)
     SENSOR_DEBUG  — "1" to print sensor pipeline values
     MODEL_DEBUG   — "1" to print model prediction internals
 
@@ -228,5 +229,13 @@ def debug_info():
 # Entry point
 # ============================
 if __name__ == "__main__":
+    # Debug mode (interactive Werkzeug debugger = code execution) is opt-in via
+    # APP_DEBUG=1, and the server binds to localhost unless APP_HOST is set.
+    # Never combine APP_DEBUG=1 with a non-local APP_HOST.
     # use_reloader=False prevents the sensor thread from being started twice
-    app.run(debug=True, host="0.0.0.0", port=5000, use_reloader=False)
+    app.run(
+        debug=APP_DEBUG,
+        host=os.environ.get("APP_HOST", "127.0.0.1"),
+        port=5000,
+        use_reloader=False,
+    )
