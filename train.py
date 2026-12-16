@@ -3,23 +3,31 @@ train.py — Training script for the Labour Activity Monitoring CNN model.
 
 This script:
   1. Loads accelerometer CSV datasets (6 working + 2 not-working activities)
-  2. Creates sliding windows of 50 time-steps
-  3. Splits data into train/test sets
+  2. Creates sliding windows of 50 time-steps — per file, so no window mixes
+     two activities
+  3. Splits each file chronologically into train/test (first 80% / last 20%),
+     with a gap so no sample appears in both sets
   4. Normalises features with StandardScaler (saved as scaler.pkl)
   5. Builds and trains a 1D CNN (Conv1D) for binary classification
   6. Saves the trained model as model.keras
   7. Prints test accuracy
 
+Why the chronological split: neighbouring sliding windows share 49 of 50
+samples. A random split puts near-identical windows in both train and test,
+which inflates test accuracy.
+
 Usage:
-    python train.py
+    python train.py                      # CSVs in ./data
+    python train.py C:\path\to\csvs      # or pass the folder
+    DATA_DIR=C:\path\to\csvs python train.py
 """
 
 import os
+import sys
 import numpy as np
 import pandas as pd
 import joblib
 
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
 from tensorflow.keras.models import Sequential
@@ -30,7 +38,11 @@ from tensorflow.keras.optimizers import Adam
 # ============================
 # Configuration
 # ============================
-BASE_DIR = r"C:\Users\Divyansh\Downloads\project"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = (
+    sys.argv[1] if len(sys.argv) > 1
+    else os.environ.get("DATA_DIR", os.path.join(SCRIPT_DIR, "data"))
+)
 WINDOW_SIZE = 50
 EPOCHS = 15
 BATCH_SIZE = 32
@@ -39,7 +51,6 @@ TEST_SIZE = 0.2
 RANDOM_STATE = 42
 
 # Output paths (saved next to this script)
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(SCRIPT_DIR, "model.keras")
 SCALER_PATH = os.path.join(SCRIPT_DIR, "scaler.pkl")
 
@@ -48,7 +59,11 @@ SCALER_PATH = os.path.join(SCRIPT_DIR, "scaler.pkl")
 # 1. Load datasets
 # ============================
 def load_datasets():
-    """Load all CSV files and label them as working (1) or not-working (0)."""
+    """
+    Load all CSV files and label them as working (1) or not-working (0).
+    Returns a list of DataFrames, one per file (kept separate so windows
+    never span two activities).
+    """
 
     working_files = {
         os.path.join(BASE_DIR, "Painting_fixed_augmented.csv"): 1,
@@ -80,9 +95,8 @@ def load_datasets():
             "Please ensure the training data is available."
         )
 
-    data = pd.concat(dfs, ignore_index=True)
-    print(f"Total samples loaded: {len(data)}")
-    return data
+    print(f"Total samples loaded: {sum(len(df) for df in dfs)} from {len(dfs)} files")
+    return dfs
 
 
 # ============================
@@ -91,10 +105,22 @@ def load_datasets():
 def create_windows(X, y, window_size=WINDOW_SIZE):
     """Convert raw samples into overlapping windows of fixed size."""
     X_windows, y_windows = [], []
-    for i in range(len(X) - window_size):
+    for i in range(len(X) - window_size + 1):
         X_windows.append(X[i : i + window_size])
-        y_windows.append(y[i + window_size])
+        y_windows.append(y[i + window_size - 1])   # label of the window's last sample
     return np.array(X_windows), np.array(y_windows)
+
+
+def split_file_windows(X_w, y_w, test_size=TEST_SIZE, window_size=WINDOW_SIZE):
+    """
+    Chronological split of one file's windows: the first (1 - test_size) for
+    training, the rest for testing. Training windows stop window_size - 1 steps
+    early so no raw sample is shared between the two sets.
+    """
+    n = len(X_w)
+    split = int(n * (1 - test_size))
+    train_end = max(0, split - window_size + 1)
+    return X_w[:train_end], y_w[:train_end], X_w[split:], y_w[split:]
 
 
 # ============================
@@ -129,22 +155,33 @@ def build_model(window_size=WINDOW_SIZE, n_features=3):
 # ============================
 def main():
     # --- Load data ---
-    data = load_datasets()
-    X_raw = data[["xacc", "yacc", "zacc"]].values
-    y_raw = data["binary_label"].values
-    print(f"Raw shape: X={X_raw.shape}, y={y_raw.shape}")
+    dfs = load_datasets()
 
-    # --- Create windows ---
-    X, y = create_windows(X_raw, y_raw, WINDOW_SIZE)
-    print(f"Windowed shape: X={X.shape}, y={y.shape}")
+    # --- Window each file separately, then split it chronologically ---
+    parts = {"X_train": [], "y_train": [], "X_test": [], "y_test": []}
+    for df in dfs:
+        X_raw = df[["xacc", "yacc", "zacc"]].values
+        y_raw = df["binary_label"].values
+        if len(X_raw) < WINDOW_SIZE:
+            continue
+        X_w, y_w = create_windows(X_raw, y_raw, WINDOW_SIZE)
+        Xtr, ytr, Xte, yte = split_file_windows(X_w, y_w)
+        parts["X_train"].append(Xtr)
+        parts["y_train"].append(ytr)
+        parts["X_test"].append(Xte)
+        parts["y_test"].append(yte)
 
-    # --- Train / test split ---
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y,
-        test_size=TEST_SIZE,
-        random_state=RANDOM_STATE,
-        stratify=y,
-    )
+    X_train = np.concatenate(parts["X_train"])
+    y_train = np.concatenate(parts["y_train"])
+    X_test = np.concatenate(parts["X_test"])
+    y_test = np.concatenate(parts["y_test"])
+
+    # Shuffle training windows: Keras' validation_split takes the LAST 20%
+    # before shuffling, which would otherwise be just the last file(s).
+    rng = np.random.default_rng(RANDOM_STATE)
+    order = rng.permutation(len(X_train))
+    X_train, y_train = X_train[order], y_train[order]
+    print(f"Windows: train={X_train.shape}, test={X_test.shape}")
 
     # --- Normalise with StandardScaler ---
     scaler = StandardScaler()
