@@ -12,6 +12,8 @@ Configuration:
   MODEL_DEBUG env var       — set to "1" to print prediction debug info
   MOTION_THRESHOLD env var  — motion level (g) below which the result is
                               "Not Working" without asking the model (default 0.05)
+  MODEL_UNIT_SCALE env var  — training-data units per 1 g (default 9.80665, i.e.
+                              m/s²; set to 1 if the training CSVs are in g)
 """
 
 import os
@@ -33,6 +35,12 @@ THRESHOLD = 0.5         # sigmoid threshold for binary classification
 # "Not Working" regardless of the model. Live: std-dev of |a| over the 50-sample
 # window. Manual: |a| of the entered values (training data has gravity removed).
 MOTION_THRESHOLD = float(os.environ.get("MOTION_THRESHOLD", "0.05"))
+
+# The live sensor sends raw counts (~16384 per g); the model was trained on
+# gravity-removed acceleration whose spread (std ≈ 3–5) matches m/s². Live windows
+# are converted to these units before scaling, otherwise every movement looks
+# thousands of times stronger than anything the model saw in training.
+MODEL_UNIT_SCALE = float(os.environ.get("MODEL_UNIT_SCALE", "9.80665"))
 
 DEBUG_MODE = os.environ.get("MODEL_DEBUG", "0") == "1"
 
@@ -156,13 +164,14 @@ def predict_output(input_data):
     }
 
 
-def predict_live(window, motion):
+def predict_live(window, motion, g_unit=1.0):
     """
     Live prediction: apply the motion check first, then the model.
 
     Args:
-        window : (50, 3) processed accelerometer window (see predict_output)
+        window : (50, 3) processed accelerometer window in raw sensor units
         motion : float | None — std-dev of |a| (g) over the window
+        g_unit : float — raw sensor units per 1 g (measured at calibration)
 
     Returns:
         dict with "label", "decided_by" ("motion" or "model") and "motion".
@@ -170,7 +179,9 @@ def predict_live(window, motion):
     if motion is not None and motion < MOTION_THRESHOLD:
         result = {"label": "Not Working", "decided_by": "motion"}
     else:
-        result = predict_output(window)
+        # raw units -> g -> training units
+        window_model = np.asarray(window, dtype=np.float64) / g_unit * MODEL_UNIT_SCALE
+        result = predict_output(window_model)
     result["motion"] = motion
     return result
 
@@ -191,12 +202,13 @@ def predict_single(xacc, yacc, zacc):
 
     Returns:
         dict  — same as predict_output(), plus "magnitude" = sqrt(x² + y² + z²).
-                If the magnitude is below MOTION_THRESHOLD the result is
+                If the magnitude (converted to g) is below MOTION_THRESHOLD the result is
                 "Not Working" (decided_by "motion") without calling the model.
     """
     magnitude = float(np.sqrt(xacc ** 2 + yacc ** 2 + zacc ** 2))
 
-    if magnitude < MOTION_THRESHOLD:
+    # Inputs are in training units; compare in g like the live motion check.
+    if magnitude / MODEL_UNIT_SCALE < MOTION_THRESHOLD:
         result = {"label": "Not Working", "decided_by": "motion"}
     else:
         # Build a window by repeating the single sample

@@ -22,8 +22,9 @@ Usage:
     python app.py
 """
 
+import math
 import os
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, abort
 
 # ============================
 # Create Flask app
@@ -31,6 +32,28 @@ from flask import Flask, render_template, request, jsonify
 app = Flask(__name__)
 
 APP_DEBUG = os.environ.get("APP_DEBUG", "0") == "1"
+APP_HOST = os.environ.get("APP_HOST", "127.0.0.1")
+
+# A live prediction is only shown while readings keep arriving.
+STALE_AFTER_SECONDS = 2.0
+
+_LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.before_request
+def _reject_foreign_host():
+    """
+    When serving on localhost only, refuse requests whose Host header is not a
+    local name. Blocks DNS-rebinding attacks, where a malicious website points
+    its own domain at 127.0.0.1 to read this app's API from the browser.
+    """
+    if APP_HOST not in _LOOPBACK_NAMES:
+        return None
+    host = request.host or ""
+    name = host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]
+    if name not in _LOOPBACK_NAMES:
+        abort(403)
+    return None
 
 # ============================
 # Start the background sensor reader on app startup
@@ -82,6 +105,12 @@ def predict():
                 error="Please enter valid numeric values for all acceleration fields.",
             )
 
+        if not all(math.isfinite(v) for v in (xacc, yacc, zacc)):
+            return render_template(
+                "index.html",
+                error="Acceleration values must be finite numbers (not nan or inf).",
+            )
+
         # --- Run prediction ---
         from model import predict_single
 
@@ -107,10 +136,11 @@ def predict():
             "index.html",
             error=f"Model error: {e}",
         )
-    except Exception as e:
+    except Exception:
+        app.logger.exception("Unexpected error in /predict")
         return render_template(
             "index.html",
-            error=f"An unexpected error occurred: {e}",
+            error="An unexpected error occurred. See the server log for details.",
         )
 
 
@@ -138,7 +168,7 @@ def live_data():
         "motion_threshold": float,
         "decided_by": "motion" / "model" / null,
         "prediction": "Working" / "Not Working" / null,
-        "confidence": 0.0-1.0 or null,
+        "data_age": seconds since the last sensor reading or null,
         "error": "" or error message,
         "timestamp": ISO timestamp
     }
@@ -162,19 +192,35 @@ def live_data():
         "motion_threshold": MOTION_THRESHOLD,
         "decided_by": None,
         "prediction": None,
+        "data_age": sensor.get("data_age"),
         "error": sensor["error"],
         "timestamp": datetime.now().isoformat(),
     }
-    # Run prediction only when the buffer has 50 processed samples
-    if sensor["buffer_ready"]:
+
+    # Readings stopped (loose wire, sensor not found, ...): don't keep showing
+    # the last prediction as if it were current.
+    age = sensor.get("data_age")
+    stale = sensor["connected"] and (age is None or age > STALE_AFTER_SECONDS)
+    if stale and not response["error"]:
+        device_msg = sensor.get("device_message")
+        if age is None:
+            response["error"] = "Waiting for readings from the Arduino…"
+        else:
+            response["error"] = f"No sensor readings for {age:.0f} s — check the MPU6050 wiring."
+        if device_msg:
+            response["error"] += f" Arduino says: {device_msg}"
+
+    # Run prediction only when the buffer has 50 fresh processed samples
+    if sensor["buffer_ready"] and not stale:
         try:
             from model import predict_live
 
-            result = predict_live(sensor["window"], sensor.get("motion"))
+            result = predict_live(sensor["window"], sensor.get("motion"), sensor.get("g_unit", 1.0))
             response["prediction"] = result["label"]
             response["decided_by"] = result["decided_by"]
-        except Exception as e:
-            response["error"] = f"Prediction error: {e}"
+        except Exception:
+            app.logger.exception("Live prediction failed")
+            response["error"] = "Prediction error. See the server log for details."
 
     return jsonify(response)
 
@@ -200,6 +246,12 @@ def recalibrate():
     Trigger a sensor re-calibration.
     Clears the baseline and buffer so a fresh offset is computed.
     """
+    # Cross-site HTML forms cannot set custom headers, and browsers block
+    # cross-origin fetch() with them (no CORS here), so this stops other
+    # websites from triggering a recalibration (CSRF).
+    if request.headers.get("X-Requested-With") != "fetch":
+        abort(403)
+
     from sensor import calibrate_sensor
 
     calibrate_sensor()
@@ -230,6 +282,9 @@ def debug_info():
             "latest_gyro": sensor.get("latest_gyro"),
             "magnitude": sensor.get("magnitude"),
             "motion": sensor.get("motion"),
+            "g_unit": sensor.get("g_unit"),
+            "data_age": sensor.get("data_age"),
+            "device_message": sensor.get("device_message"),
             "error": sensor["error"],
         },
         "model": model_status,
@@ -252,7 +307,7 @@ if __name__ == "__main__":
     # use_reloader=False prevents the sensor thread from being started twice
     app.run(
         debug=APP_DEBUG,
-        host=os.environ.get("APP_HOST", "127.0.0.1"),
+        host=APP_HOST,
         port=5000,
         use_reloader=False,
     )

@@ -157,7 +157,7 @@
 
         <section class="card" id="input-card">
             <h2 class="card-title">Manual Input</h2>
-            <p class="card-desc">Or enter acceleration values manually to test the model</p>
+            <p class="card-desc">Quick test with a single reading (it is repeated to fill the model's 50-sample window, so use Live mode for real predictions)</p>
 
             <form action="/predict" method="POST" class="form">
                 <div class="form-grid">
@@ -302,7 +302,7 @@
         // ---- Trigger re-calibration ----
         async function recalibrate() {
             try {
-                await fetch("/recalibrate", { method: "POST" });
+                await fetch("/recalibrate", { method: "POST", headers: { "X-Requested-With": "fetch" } });
                 calibBadge.textContent = "Recalibrating…";
                 calibBadge.className = "calib-badge calibrating";
                 calibBadge.style.display = "inline";

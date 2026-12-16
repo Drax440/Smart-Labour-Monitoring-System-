@@ -88,6 +88,10 @@ _mag_buffer = deque(maxlen=WINDOW_SIZE)                   # |a| per reading (g),
 _latest_magnitude = None                                  # Most recent |a| (g)
 _g_unit = 1.0                                             # Raw units per 1 g, measured at calibration
 
+# --- Freshness / device status ---
+_last_sample_time = None                                  # time.monotonic() of the last valid reading
+_device_msg = ""                                          # Last '#' status line from the Arduino
+
 
 # ============================
 # Signal processing helpers
@@ -224,6 +228,7 @@ def _reader_loop(port: str, baud: int):
     """
     global _serial_conn, _connected, _running
     global _latest_raw, _latest_processed, _latest_gyro, _error_msg, _latest_magnitude
+    global _last_sample_time, _device_msg
     global _calibrated, _calibration_buf
 
     reconnect_delay = _RECONNECT_BASE
@@ -244,6 +249,8 @@ def _reader_loop(port: str, baud: int):
                     _buffer.clear()
                     _mag_buffer.clear()
                     _latest_gyro = None
+                    _last_sample_time = None
+                    _device_msg = ""
                 reconnect_delay = _RECONNECT_BASE  # Reset backoff on success
                 print(f"[sensor.py] Connected to {port} @ {baud} baud — calibrating…")
             except serial.SerialException as e:
@@ -266,15 +273,24 @@ def _reader_loop(port: str, baud: int):
             if not line:
                 continue
 
+            # Status messages from the Arduino sketch start with '#'
+            if line.startswith("#"):
+                with _lock:
+                    _device_msg = line.lstrip("#").strip()
+                if DEBUG_MODE:
+                    print(f"[DEBUG sensor] Arduino: {_device_msg}")
+                continue
+
             accel, gyro = _parse_line(line)
             if accel is None:
                 if DEBUG_MODE:
                     print(f"[DEBUG sensor] Malformed line: {line!r}")
                 continue  # Malformed data
 
-            # Store gyroscope values for UI display (not used by model)
-            if gyro is not None:
-                with _lock:
+            with _lock:
+                _last_sample_time = time.monotonic()
+                # Store gyroscope values for UI display (not used by model)
+                if gyro is not None:
                     _latest_gyro = gyro.tolist()
 
             # ---------- Calibration phase ----------
@@ -384,6 +400,10 @@ def get_sensor_data() -> dict:
             "latest_gyro": list(_latest_gyro) if _latest_gyro else None,
             "baseline": _baseline.tolist(),
             "magnitude": _latest_magnitude,
+            "g_unit": _g_unit,
+            # Seconds since the last valid reading (None = no reading yet)
+            "data_age": (time.monotonic() - _last_sample_time) if _last_sample_time else None,
+            "device_message": _device_msg,
             # Motion level: std-dev of |a| (g) over the window — ~0 at rest.
             "motion": float(np.std(_mag_buffer)) if len(_mag_buffer) >= 2 else None,
             "error": _error_msg,
