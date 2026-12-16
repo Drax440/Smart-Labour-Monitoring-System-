@@ -26,6 +26,7 @@ Built as a capstone project to demonstrate IoT-based activity recognition with d
 - **Deep Learning Classification** — 1D CNN model classifies activities as "Working" or "Not Working"
 - **Signal Processing Pipeline** — Baseline correction → dead-zone filtering → moving-average smoothing
 - **Auto-Calibration** — Automatically calibrates sensor baseline on startup
+- **Motion Check (magnitude)** — Computes |A| = √(x² + y² + z²) per reading; if it barely varies over the 50-sample window (a resting worker), the result is "Not Working" before the model runs
 - **Manual Prediction** — Enter acceleration values manually to test the model
 - **Live Web Dashboard** — Beautiful, responsive UI with real-time sensor values, connection status, and predictions
 - **Debug Mode** — Built-in debug panel for diagnostics
@@ -198,12 +199,13 @@ Environment variables for customization:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SENSOR_PORT` | `COM7` | Arduino serial port |
+| `SENSOR_PORT` | `COM3` | Arduino serial port |
 | `SENSOR_BAUD` | `9600` | Serial baud rate |
 | `APP_DEBUG` | `0` | Enable Flask debug mode with the interactive debugger (`1` to enable). Local use only: never combine with a non-local `APP_HOST` |
 | `APP_HOST` | `127.0.0.1` | Address the server binds to. Set `0.0.0.0` to allow access from other devices on the network |
 | `SENSOR_DEBUG` | `0` | Print sensor pipeline values (`1` to enable) |
 | `MODEL_DEBUG` | `0` | Print model prediction internals (`1` to enable) |
+| `MOTION_THRESHOLD` | `0.05` | Motion level in g below which activity is "Not Working". Live: std-dev of \|A\| over the window. Manual: \|A\| of the entered values |
 
 ---
 

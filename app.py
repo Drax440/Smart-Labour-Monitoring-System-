@@ -10,12 +10,13 @@ Routes:
     GET  /debug         → JSON: full debug information
 
 Configuration (environment variables):
-    SENSOR_PORT   — Arduino serial port (default: COM7)
+    SENSOR_PORT   — Arduino serial port (default: COM3)
     SENSOR_BAUD   — Serial baud rate (default: 9600)
     APP_DEBUG     — "1" to enable Flask debug mode (interactive debugger; local use only)
     APP_HOST      — Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN access)
     SENSOR_DEBUG  — "1" to print sensor pipeline values
     MODEL_DEBUG   — "1" to print model prediction internals
+    MOTION_THRESHOLD — motion level (g) below which activity is "Not Working" (default: 0.05)
 
 Usage:
     python app.py
@@ -34,11 +35,13 @@ APP_DEBUG = os.environ.get("APP_DEBUG", "0") == "1"
 # ============================
 # Start the background sensor reader on app startup
 # ============================
-SENSOR_PORT = os.environ.get("SENSOR_PORT", "COM7")
+SENSOR_PORT = os.environ.get("SENSOR_PORT", "COM3")
 SENSOR_BAUD = int(os.environ.get("SENSOR_BAUD", "9600"))
 
 from sensor import start_sensor  # noqa: E402
 start_sensor(port=SENSOR_PORT, baud=SENSOR_BAUD)
+
+from model import MOTION_THRESHOLD  # noqa: E402
 
 
 # ============================
@@ -87,6 +90,8 @@ def predict():
         return render_template(
             "index.html",
             prediction=result["label"],
+            magnitude=result["magnitude"],
+            decided_by=result["decided_by"],
             xacc=xacc_str,
             yacc=yacc_str,
             zacc=zacc_str,
@@ -128,6 +133,10 @@ def live_data():
         "sensor_values_raw": [ax, ay, az] or null,
         "gyro_values": [gx, gy, gz] or null,
         "baseline": [ax, ay, az],
+        "magnitude": |a| of latest reading in g (~1.0 at rest) or null,
+        "motion": std-dev of |a| over the window in g or null,
+        "motion_threshold": float,
+        "decided_by": "motion" / "model" / null,
         "prediction": "Working" / "Not Working" / null,
         "confidence": 0.0-1.0 or null,
         "error": "" or error message,
@@ -148,6 +157,10 @@ def live_data():
         "sensor_values_raw": sensor.get("latest_raw"),
         "gyro_values": sensor.get("latest_gyro"),
         "baseline": sensor.get("baseline", [0, 0, 0]),
+        "magnitude": sensor.get("magnitude"),
+        "motion": sensor.get("motion"),
+        "motion_threshold": MOTION_THRESHOLD,
+        "decided_by": None,
         "prediction": None,
         "error": sensor["error"],
         "timestamp": datetime.now().isoformat(),
@@ -155,10 +168,11 @@ def live_data():
     # Run prediction only when the buffer has 50 processed samples
     if sensor["buffer_ready"]:
         try:
-            from model import predict_output
+            from model import predict_live
 
-            result = predict_output(sensor["window"])
+            result = predict_live(sensor["window"], sensor.get("motion"))
             response["prediction"] = result["label"]
+            response["decided_by"] = result["decided_by"]
         except Exception as e:
             response["error"] = f"Prediction error: {e}"
 
@@ -214,6 +228,8 @@ def debug_info():
             "latest_raw": sensor.get("latest_raw"),
             "latest_processed": sensor.get("latest"),
             "latest_gyro": sensor.get("latest_gyro"),
+            "magnitude": sensor.get("magnitude"),
+            "motion": sensor.get("motion"),
             "error": sensor["error"],
         },
         "model": model_status,
@@ -221,6 +237,7 @@ def debug_info():
             "sensor_port": SENSOR_PORT,
             "sensor_baud": SENSOR_BAUD,
             "app_debug": APP_DEBUG,
+            "motion_threshold": MOTION_THRESHOLD,
         },
     })
 

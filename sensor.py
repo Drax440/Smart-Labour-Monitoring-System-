@@ -18,7 +18,7 @@ Why each stage is needed:
     out any remaining high-frequency jitter, producing a clean signal.
 
 Configuration via environment variables:
-  SENSOR_PORT      — Serial port (default: COM7)
+  SENSOR_PORT      — Serial port (default: COM3)
   SENSOR_BAUD      — Baud rate (default: 9600)
   SENSOR_DEBUG     — Set to "1" to enable debug printing
   SENSOR_THRESHOLD — Noise threshold (default: 40.0)
@@ -27,7 +27,7 @@ Configuration via environment variables:
 Usage:
     from sensor import start_sensor, stop_sensor, get_sensor_data
 
-    start_sensor(port="COM7", baud=9600)
+    start_sensor(port="COM3", baud=9600)
     data = get_sensor_data()
     stop_sensor()
 """
@@ -44,7 +44,7 @@ import serial
 # Configuration (env-overridable)
 # ============================
 WINDOW_SIZE = 50                                                     # Model input window (50 time-steps)
-DEFAULT_PORT = os.environ.get("SENSOR_PORT", "COM7")                 # Serial port
+DEFAULT_PORT = os.environ.get("SENSOR_PORT", "COM3")                 # Serial port
 DEFAULT_BAUD = int(os.environ.get("SENSOR_BAUD", "9600"))            # Baud rate
 
 CALIBRATION_SAMPLES = 30                                             # Baseline calibration samples
@@ -79,6 +79,14 @@ _calibration_buf = []                                    # Temporary list during
 
 # --- Moving-average state ---
 _smooth_buf = deque(maxlen=SMOOTHING_WINDOW)              # Recent readings for smoothing
+
+# --- Magnitude / motion state ---
+# |a| = sqrt(ax² + ay² + az²) of the RAW reading, expressed in g.  At rest |a| ≈ 1 g
+# (gravity) in any orientation, so how much |a| varies over the window measures how
+# vigorously the worker moves, independent of how the sensor is tilted.
+_mag_buffer = deque(maxlen=WINDOW_SIZE)                   # |a| per reading (g), aligned with _buffer
+_latest_magnitude = None                                  # Most recent |a| (g)
+_g_unit = 1.0                                             # Raw units per 1 g, measured at calibration
 
 
 # ============================
@@ -147,17 +155,22 @@ def _run_calibration():
     Called automatically by the reader thread once enough samples
     have been collected after connection.
     """
-    global _baseline, _calibrated, _calibration_buf
+    global _baseline, _calibrated, _calibration_buf, _g_unit
 
     if len(_calibration_buf) < CALIBRATION_SAMPLES:
         return  # Not enough samples yet
 
     data = np.array(_calibration_buf[:CALIBRATION_SAMPLES])
     _baseline = np.mean(data, axis=0)
+    # At rest the sensor measures only gravity, so the mean |a| is 1 g in the
+    # sensor's own units (raw LSB, g or m/s²). Used to express magnitude in g.
+    rest_magnitude = float(np.mean(np.linalg.norm(data, axis=1)))
+    _g_unit = rest_magnitude if rest_magnitude > 1e-6 else 1.0
     _calibrated = True
     _calibration_buf = []  # Free memory
 
-    print(f"[sensor.py] Calibration complete — baseline offset: {np.round(_baseline, 2)}")
+    print(f"[sensor.py] Calibration complete — baseline offset: {np.round(_baseline, 2)}, "
+          f"1 g = {_g_unit:.2f} sensor units")
 
 
 # ============================
@@ -210,7 +223,7 @@ def _reader_loop(port: str, baud: int):
     Includes exponential backoff for reconnection attempts.
     """
     global _serial_conn, _connected, _running
-    global _latest_raw, _latest_processed, _latest_gyro, _error_msg
+    global _latest_raw, _latest_processed, _latest_gyro, _error_msg, _latest_magnitude
     global _calibrated, _calibration_buf
 
     reconnect_delay = _RECONNECT_BASE
@@ -229,6 +242,7 @@ def _reader_loop(port: str, baud: int):
                     _calibration_buf = []
                     _smooth_buf.clear()
                     _buffer.clear()
+                    _mag_buffer.clear()
                     _latest_gyro = None
                 reconnect_delay = _RECONNECT_BASE  # Reset backoff on success
                 print(f"[sensor.py] Connected to {port} @ {baud} baud — calibrating…")
@@ -276,11 +290,14 @@ def _reader_loop(port: str, baud: int):
 
             # ---------- Processing pipeline ----------
             processed = _process(accel)
+            magnitude = float(np.linalg.norm(accel)) / _g_unit   # |a| in g
 
             with _lock:
                 _latest_raw = accel.tolist()
                 _latest_processed = processed.tolist()
+                _latest_magnitude = magnitude
                 _buffer.append(processed.tolist())
+                _mag_buffer.append(magnitude)
                 _error_msg = ""
 
         except (ValueError, UnicodeDecodeError):
@@ -366,6 +383,9 @@ def get_sensor_data() -> dict:
             "latest_raw": list(_latest_raw) if _latest_raw else None,
             "latest_gyro": list(_latest_gyro) if _latest_gyro else None,
             "baseline": _baseline.tolist(),
+            "magnitude": _latest_magnitude,
+            # Motion level: std-dev of |a| (g) over the window — ~0 at rest.
+            "motion": float(np.std(_mag_buffer)) if len(_mag_buffer) >= 2 else None,
             "error": _error_msg,
         }
 
@@ -385,5 +405,6 @@ def calibrate_sensor():
         _baseline = np.zeros(3)
         _smooth_buf.clear()
         _buffer.clear()
+        _mag_buffer.clear()
 
     print("[sensor.py] Re-calibration requested — collecting new baseline…")

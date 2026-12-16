@@ -9,7 +9,9 @@ The trained model (model.keras) and scaler (scaler.pkl) are loaded
 once when this module is first imported.
 
 Configuration:
-  MODEL_DEBUG env var  — set to "1" to print prediction debug info
+  MODEL_DEBUG env var       — set to "1" to print prediction debug info
+  MOTION_THRESHOLD env var  — motion level (g) below which the result is
+                              "Not Working" without asking the model (default 0.05)
 """
 
 import os
@@ -25,6 +27,12 @@ SCALER_PATH = os.path.join(SCRIPT_DIR, "scaler.pkl")
 WINDOW_SIZE = 50
 NUM_FEATURES = 3        # [xacc, yacc, zacc] — must match training
 THRESHOLD = 0.5         # sigmoid threshold for binary classification
+
+# Motion check: a resting person barely changes the acceleration magnitude, while
+# hammering/sawing/lifting changes it a lot. Below this level (in g) the activity is
+# "Not Working" regardless of the model. Live: std-dev of |a| over the 50-sample
+# window. Manual: |a| of the entered values (training data has gravity removed).
+MOTION_THRESHOLD = float(os.environ.get("MOTION_THRESHOLD", "0.05"))
 
 DEBUG_MODE = os.environ.get("MODEL_DEBUG", "0") == "1"
 
@@ -144,7 +152,27 @@ def predict_output(input_data):
 
     return {
         "label": label,
+        "decided_by": "model",
     }
+
+
+def predict_live(window, motion):
+    """
+    Live prediction: apply the motion check first, then the model.
+
+    Args:
+        window : (50, 3) processed accelerometer window (see predict_output)
+        motion : float | None — std-dev of |a| (g) over the window
+
+    Returns:
+        dict with "label", "decided_by" ("motion" or "model") and "motion".
+    """
+    if motion is not None and motion < MOTION_THRESHOLD:
+        result = {"label": "Not Working", "decided_by": "motion"}
+    else:
+        result = predict_output(window)
+    result["motion"] = motion
+    return result
 
 
 def predict_single(xacc, yacc, zacc):
@@ -162,8 +190,18 @@ def predict_single(xacc, yacc, zacc):
         zacc : float — Z-axis acceleration
 
     Returns:
-        dict  — same as predict_output()
+        dict  — same as predict_output(), plus "magnitude" = sqrt(x² + y² + z²).
+                If the magnitude is below MOTION_THRESHOLD the result is
+                "Not Working" (decided_by "motion") without calling the model.
     """
-    # Build a window by repeating the single sample
-    window = np.tile([xacc, yacc, zacc], (WINDOW_SIZE, 1))
-    return predict_output(window)
+    magnitude = float(np.sqrt(xacc ** 2 + yacc ** 2 + zacc ** 2))
+
+    if magnitude < MOTION_THRESHOLD:
+        result = {"label": "Not Working", "decided_by": "motion"}
+    else:
+        # Build a window by repeating the single sample
+        window = np.tile([xacc, yacc, zacc], (WINDOW_SIZE, 1))
+        result = predict_output(window)
+
+    result["magnitude"] = magnitude
+    return result

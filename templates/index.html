@@ -71,6 +71,23 @@
                 </div>
             </div>
 
+            <!-- Magnitude & motion level (motion check runs before the model) -->
+            <div class="sensor-section-label">Movement (magnitude)</div>
+            <div class="live-values-grid" id="motion-values">
+                <div class="live-value-box" title="|A| = √(ax² + ay² + az²) of the latest raw reading, in g (≈ 1.00 at rest because of gravity)">
+                    <span class="live-axis">|A| (g)</span>
+                    <span class="live-num" id="live-mag">—</span>
+                </div>
+                <div class="live-value-box" title="How much |A| varies over the last 50 readings (std-dev, g). Near 0 when still, high for hammering or sawing">
+                    <span class="live-axis">Motion (g)</span>
+                    <span class="live-num" id="live-motion">—</span>
+                </div>
+                <div class="live-value-box" title="Below this motion level the result is Not Working without asking the model (MOTION_THRESHOLD)">
+                    <span class="live-axis">Threshold (g)</span>
+                    <span class="live-num" id="live-motion-threshold">—</span>
+                </div>
+            </div>
+
             <!-- Gyroscope values (shown when available) -->
             <div id="gyro-section" style="display:none;">
                 <div class="sensor-section-label">Gyroscope</div>
@@ -191,7 +208,15 @@
                 <div class="detail-chip">X: {{ xacc }}</div>
                 <div class="detail-chip">Y: {{ yacc }}</div>
                 <div class="detail-chip">Z: {{ zacc }}</div>
+                {% if magnitude is not none %}
+                <div class="detail-chip">|A|: {{ '%.3f' | format(magnitude) }}</div>
+                {% endif %}
             </div>
+            {% if decided_by == "motion" %}
+            <p class="card-desc" style="text-align:center; margin-top:0.9rem;">
+                Magnitude is below the motion threshold, so this counts as Not Working without running the model.
+            </p>
+            {% endif %}
         </section>
         {% endif %}
 
@@ -227,6 +252,9 @@
         const liveGy = document.getElementById("live-gy");
         const liveGz = document.getElementById("live-gz");
         const gyroSection = document.getElementById("gyro-section");
+        const liveMag = document.getElementById("live-mag");
+        const liveMotion = document.getElementById("live-motion");
+        const liveMotionThreshold = document.getElementById("live-motion-threshold");
         const livePredDiv = document.getElementById("live-prediction");
         const livePredIcon = document.getElementById("live-pred-icon");
         const livePredLabel = document.getElementById("live-pred-label");
@@ -338,6 +366,11 @@
                     liveAz.textContent = "—";
                 }
 
+                // -- Magnitude & motion level --
+                liveMag.textContent = (typeof data.magnitude === "number") ? data.magnitude.toFixed(3) : "—";
+                liveMotion.textContent = (typeof data.motion === "number") ? data.motion.toFixed(3) : "—";
+                liveMotionThreshold.textContent = (typeof data.motion_threshold === "number") ? data.motion_threshold.toFixed(3) : "—";
+
                 // -- Gyroscope values (show section if data available) --
                 if (data.gyro_values && data.gyro_values.length >= 3) {
                     gyroSection.style.display = "block";
@@ -359,7 +392,7 @@
                 if (data.prediction) {
                     const isWorking = data.prediction === "Working";
                     livePredIcon.textContent = isWorking ? "✅" : "⛔";
-                    livePredLabel.textContent = data.prediction;
+                    livePredLabel.textContent = data.prediction + (data.decided_by === "motion" ? " (low motion)" : "");
                     livePredBadge.className = "live-pred-badge " + (isWorking ? "badge-working" : "badge-not-working");
 
                 } else if (data.buffer_ready === false && data.connected) {
